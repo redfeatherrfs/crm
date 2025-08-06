@@ -4,49 +4,60 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Spatie\Permission\Models\Role;
+use Illuminate\Support\Str;
 
 class RoleController extends Controller
 {
-    public function index()
+    public function all()
     {
-        $data = Role::orderBy('id','DESC')->get();
-        return view('admin.role.index', compact('data'));
-    }
-
-    public function create()
-    {
-        return view('admin.role.create');
+        return response()->json([
+            'roles' => Role::orderBy('id', 'asc')->get(['name', 'id'])->map(function ($role) {
+                return [
+                    'id' => $role->id,
+                    'title' => Str::title(str_replace('_', ' ', $role->name)),
+                    'value' => $role->name,
+                ];
+            })
+        ]);
     }
 
     public function store(Request $request)
     {
-        $request->validate([
-            'name' => 'required|unique:roles|max:255',
+        $role = Role::create([
+            'name' => Str::slug($request->name, '_'),
+            'guard_name' => 'api'
         ]);
-        Role::updateOrCreate(
-            [
-                'id'=>$request->id
-            ],[
-                'name'=>$request->name,
+        return response()->json([
+            'success' => true,
+            'message' => 'Role created successfully!',
+            'role' => [
+                'id' => $role->id,
+                'title' => Str::title(str_replace('_', ' ', $role->name)),
+                'value' => $role->name,
             ]
-        );
-        if($request->id){
-            $msg = 'Role updated successfully.';
-        }else{
-            $msg = 'Role created successfully.';
-        }
-        return redirect()->route('admin.role.index')->with('success',$msg);
+        ]);
     }
 
-    public function edit($id)
+    public function update(Request $request, Role $role)
     {
-        $data = Role::where('id',decrypt($id))->first();
-        return view('admin.role.edit',compact('data'));
+        $role->update(['name' => Str::slug($request->name, '_')]);
+        return response()->json([
+            'success' => true,
+            'message' => 'Role updated successfully!',
+            'role' => [
+                'id' => $role->id,
+                'title' => Str::title(str_replace('_', ' ', $role->name)),
+                'value' => $role->name,
+            ]
+        ]);
     }
 
-    public function destroy($id)
+    public function delete(Role $role)
     {
-        Role::where('id',decrypt($id))->delete();
-        return redirect()->route('admin.role.index')->with('error','Role deleted successfully.');
+        $role->delete();
+        return response()->json([
+            'success' => true,
+            'message' => 'Role deleted successfully!'
+        ]);
     }
 }
