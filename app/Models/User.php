@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
-// use Illuminate\Contracts\Auth\MustVerifyEmail;
+use App\Enums\EmployeeStatusesEnum;
+use BackedEnum;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Foundation\Auth\User as Authenticatable;
@@ -12,20 +14,9 @@ use Spatie\Permission\Traits\HasRoles;
 
 class User extends Authenticatable
 {
-    use HasApiTokens, HasFactory, Notifiable, HasRoles, SoftDeletes;
-    /**
-     * The attributes that are mass assignable.
-     *
-     * @var array<int, string>
-     */
-    protected $fillable = [
-        'name',
-        'email',
-        'password',
-        'phonenumber',
-        'provider_id',
-        'avatar'
-    ];
+    use HasFactory, HasApiTokens, SoftDeletes, HasRoles, Notifiable;
+
+    protected $guarded = [];
 
     /**
      * The attributes that should be hidden for serialization.
@@ -34,16 +25,71 @@ class User extends Authenticatable
      */
     protected $hidden = [
         'password',
-        'remember_token',
     ];
 
+    public function guardName()
+    {
+        return 'api';
+    }
+
     /**
-     * The attributes that should be cast.
+     * Get the attributes that should be cast.
      *
-     * @var array<string, string>
+     * @return array<string, string>
      */
-    protected $casts = [
-        'email_verified_at' => 'datetime',
-        'password' => 'hashed',
-    ];
+    protected function casts(): array
+    {
+        return [
+            'password' => 'hashed',
+            'status' => EmployeeStatusesEnum::class
+        ];
+    }
+
+    public function department()
+    {
+        return $this->belongsTo(Department::class);
+    }
+
+    public function leadingDepartment()
+    {
+        return $this->hasOne(Department::class, 'leader_id');
+    }
+
+    public function hasDepartment(string ...$departments): bool
+    {
+        $this->load('department:id,name');
+        return array_search($this->department->name, $departments, true) !== false;
+    }
+
+    function details()
+    {
+        return $this->hasMany(UserDetail::class);
+    }
+
+    protected function employeeDetails(): Attribute
+    {
+        return new Attribute(
+            get: fn() => (object) transformEmployeeDetailsToArray($this->details?->toArray())
+        );
+    }
+
+    public function leads()
+    {
+        return $this->hasMany(Lead::class, 'created_by');
+    }
+
+    public function createdTasks()
+    {
+        return $this->hasMany(Task::class, 'created_by');
+    }
+
+    public function assignedTasks()
+    {
+        return $this->hasMany(Task::class, 'assigned_to');
+    }
+
+    public function taskComments()
+    {
+        return $this->hasMany(TaskComment::class, 'created_by');
+    }
 }

@@ -2,9 +2,11 @@
 
 namespace App\Providers;
 
+use App\Models\User;
+use App\Models\LeadPipelineStage;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
-use Illuminate\Pagination\Paginator;
-use App\Models\Category;
+
 class AppServiceProvider extends ServiceProvider
 {
     /**
@@ -14,19 +16,13 @@ class AppServiceProvider extends ServiceProvider
     {
         //
     }
-   
 
-    
     /**
      * Bootstrap any application services.
      */
     public function boot(): void
     {
-        view()->composer('site.layouts.footer', function ($view) {
-            $categories = Category::where('is_top', true)->get();
-            
-            $view->with('categories', $categories);
-        });
-        Paginator::useBootstrap();
+        Route::model('assignedTo', User::class);
+        Route::model('stage', LeadPipelineStage::class);
     }
 }
