@@ -1,0 +1,661 @@
+<script setup lang="ts">
+
+// Get currently logged in user data
+const userData = useCookie('userData').value
+
+// 👉 Filters
+const selectedUser = ref([])
+const selectedCustomers = ref([])
+const selectedLeadSources = ref([])
+const selectedBrands = ref([])
+const searchRemarks = ref()
+const selectedServices = ref([])
+const selectedStatuses = ref([])
+const selectedClosedDateRange = ref()
+const selectedCreatedAtRange = ref()
+const selectedCloseAmount = ref()
+
+const selectedLead = ref<Record<string, any>>({})
+let leadToDelete: number
+const assignedUser = ref()
+
+// Data table options
+const itemsPerPage = ref(20)
+const page = ref(1)
+const sortBy = ref('id')
+const orderBy = ref<boolean | 'asc' | 'desc'>('desc')
+const selectedRows = ref([])
+const tableLoading = ref(false)
+
+// Add a ref for the AddNewLeadDrawer & editLeadDrawerRef component
+const addNewLeadDrawerRef = ref()
+const editLeadDrawerRef = ref()
+
+// Update data table options
+const updateOptions = (options: any) => {
+    sortBy.value = options.sortBy[0]?.key
+    orderBy.value = options.sortBy[0]?.order
+}
+
+// Headers
+const headers = [
+    { title: 'ID', key: 'id' },
+    { title: 'Created By', key: 'created_by' },
+    { title: 'Assigned By', key: 'assigned_by' },
+    { title: 'Assigned To', key: 'assigned_to' },
+    { title: 'Campaign', key: 'campaign' },
+    { title: 'Customer name', key: 'customer_id' },
+    { title: 'Lead Source', key: 'lead_source_id' },
+    { title: 'Brand', key: 'brand_id' },
+    { title: 'Services sold', key: 'services', sortable: false },
+    { title: 'Upsells', key: 'upsells', sortable: false },
+    { title: 'Status', key: 'status' },
+    { title: 'Remarks', key: 'remarks' },
+    { title: 'Lead closed date', key: 'lead_closed_date' },
+    { title: 'Lead closed amount', key: 'lead_closed_amount' },
+    { title: 'Created at', key: 'created_at' },
+    { title: 'Updated at', key: 'updated_at' },
+    { title: 'Created at (by Country)', key: 'created_at_country' },
+    { title: 'Updated at (by Country)', key: 'updated_at_country' },
+    { title: 'Actions', key: 'actions', sortable: false },
+]
+
+// 👉 Fetching leads
+const { data: leadsData, execute: fetchLeads, isFetching } = await useApi<any>(createUrl('leads', {
+    query: {
+        'users[]': selectedUser,
+        'customers[]': selectedCustomers,
+        'leadSources[]': selectedLeadSources,
+        'brands[]': selectedBrands,
+        'services[]': selectedServices,
+        'statuses[]': selectedStatuses,
+        remarks: searchRemarks,
+        leadClosedDateRange: selectedClosedDateRange,
+        createdAtRange: selectedCreatedAtRange,
+        leadClosedAmount: selectedCloseAmount,
+        itemsPerPage,
+        page,
+        sortBy,
+        orderBy,
+    },
+}))
+
+// Watch isFetching from the useApi to toggle tableLoading
+watch(() => isFetching.value, (newValue) => {
+    tableLoading.value = newValue
+}, { immediate: true })
+
+const leads = computed(() => leadsData.value.leads)
+const totalLeads = computed(() => leadsData.value.totalLeads)
+
+const { services } = await $api('services')
+const { brands } = await $api('brands')
+const { customers } = await $api('customers')
+const { leadsources } = await $api('leadsources')
+const { statuses } = await $api('leads/statuses')
+const { users } = await $api('users', {
+    query: {
+        'departments[]': ['admin', 'sales', 'lead_generation'] // Sales, Lead Generation & Admin departments
+    }
+})
+const salesAgentUsers = await $api('users', {
+    query: {
+        'roles[]': ['sales_agent'],
+        'departments[]': ['sales'],
+    }
+}).then(({ users }) => users.map((u: any) => ({ title: u.name, value: u.id })))
+const { campaigns } = await $api('campaigns')
+
+
+const _services = services.map((s: any) => ({ title: s.name, value: s.id }))
+const _brands = brands.map((b: any) => ({ title: b.name, value: b.id }))
+const _customers = customers.map((c: any) => ({ title: c.full_name, value: c.id }))
+const leadSources = leadsources.map((ls: any) => ({ title: ls.name, value: ls.id }))
+const createdByUsers = users.map((u: any) => ({ title: u.name, value: u.id }))
+createdByUsers.unshift({ title: 'Me', value: userData.id })
+
+const resolveLeadStatusVariant = (status: string) => {
+    const successStatuses = ['Sale closed']
+    const errorStatuses = ['No answer', 'Hung up', 'Wrong number', 'Voice mail', 'Found someone', 'Not interested', 'Blocked', 'Cant connect', 'Not in service', 'Invalid lead', 'No number', 'Not interested', 'Garbage', 'Lost (Projects with others)',]
+
+    if (successStatuses.includes(status))
+        return 'success'
+    else if (errorStatuses.includes(status))
+        return 'error'
+    else
+        return 'primary'
+}
+
+const isAddNewLeadDrawerVisible = ref(false)
+const isEditLeadDrawerVisible = ref(false)
+const isSnackBarVisible = ref(false)
+const isDeleteDialogVisible = ref(false)
+const isLeadAssigningDialogVisible = ref(false)
+const isLeadPickingDialogVisible = ref(false)
+const leadResponsemessage = ref('')
+
+// 👉 Add new lead
+const addNewLead = async (leadData: any) => {
+    const { success, message } = await $api('/leads', {
+        method: 'POST',
+        body: leadData,
+        onResponseError({ response }) {
+            errors.value = response._data.errors
+        },
+    })
+
+    if (success) {
+        isSnackBarVisible.value = true
+        leadResponsemessage.value = message
+        addNewLeadDrawerRef.value.closeNavigationDrawer()
+        fetchLeads()
+        fetchLeadsCount()
+    }
+}
+
+// 👉 Edit lead
+const editLead = async (leadData: any) => {
+    const { success, message } = await $api(`leads/${selectedLead.value.id}`, {
+        method: 'PUT',
+        body: leadData,
+        onResponseError({ response }) {
+            errors.value = response._data.errors
+        },
+    })
+
+    if (success) {
+        isSnackBarVisible.value = true
+        leadResponsemessage.value = message
+        editLeadDrawerRef.value.closeNavigationDrawer()
+        fetchLeads()
+        fetchLeadsCount()
+    }
+}
+
+const openEditLeadForm = (lead: any) => {
+    selectedLead.value = lead
+    isEditLeadDrawerVisible.value = true
+}
+
+// 👉 Delete lead
+const deleteLead = async () => {
+    const { success, message } = await $api(`leads/${leadToDelete}`, {
+        method: 'DELETE',
+    })
+
+    isDeleteDialogVisible.value = false
+
+    isSnackBarVisible.value = true
+    leadResponsemessage.value = message
+    if (success) {
+        fetchLeads()
+        fetchLeadsCount()
+    }
+}
+
+const errors = ref<Record<string, any>>({
+    customer: undefined,
+    services: undefined,
+    lead_source: undefined,
+    brand: undefined,
+    status: undefined,
+    remarks: undefined,
+    lead_closed_amount: undefined,
+    lead_closed_date: undefined,
+    assigned_to: undefined,
+    campaign: undefined,
+})
+
+const leadsCountData = ref({
+    totalLeads: 0,
+    leadsThisMonth: 0,
+    closedLeads: 0,
+    totalAmount: 0,
+})
+
+// 👉 Get leads count for top cards
+const { execute: fetchLeadsCount, isFetching: isLeadsCountFetching } = await useApi<any>(createUrl('leads/count'), {
+    afterFetch: ctx => {
+        leadsCountData.value.totalLeads = ctx.data.totalLeads
+        leadsCountData.value.leadsThisMonth = ctx.data.leadsThisMonth
+        leadsCountData.value.closedLeads = ctx.data.closedLeads
+        leadsCountData.value.totalAmount = ctx.data.totalAmount
+
+        return ctx
+    },
+})
+
+const widgetData = computed(() => ([
+    { title: 'Total Leads', value: leadsCountData.value.totalLeads, icon: 'ri-group-line', iconColor: 'primary' },
+    { title: 'Leads this month', value: leadsCountData.value.leadsThisMonth, icon: 'ri-user-follow-line', iconColor: 'success' },
+    { title: 'Closed leads', value: leadsCountData.value.closedLeads, icon: 'ri-user-add-line', iconColor: 'error' },
+    { title: 'Total amount', value: currencyFormatter(leadsCountData.value.totalAmount as number), icon: 'ri-user-search-line', iconColor: 'warning' },
+]))
+
+watch(isEditLeadDrawerVisible, editDrawer => {
+    if (!editDrawer)
+        selectedLead.value = {}
+})
+
+const canEditOrDeleteLeads =
+    (id: any) => (userData.department.value === 'lead_generation' && userData.id == id) ||
+        (['sales', 'admin'].includes(userData.department.value))
+
+const assignLead = async (assignedTo: number) => {
+    if (!assignedTo) {
+        errors.value.assigned_to = 'Please select the sales agent'
+    }
+
+    const { success, message } = await $api(`leads/${selectedLead.value.id}/assign`, {
+        body: { assignedTo },
+        method: 'PATCH'
+    })
+
+    isSnackBarVisible.value = true
+    leadResponsemessage.value = message
+
+    if (success) {
+        isLeadAssigningDialogVisible.value = false
+        selectedLead.value = {}
+        assignedUser.value = undefined
+        fetchLeads()
+    }
+}
+
+const pickLead = async () => {
+    const { success, message } = await $api(`leads/${selectedLead.value.id}/pick`, {
+        method: 'PATCH'
+    })
+
+    isSnackBarVisible.value = true
+    leadResponsemessage.value = message
+
+    if (success) {
+        isLeadPickingDialogVisible.value = false
+        selectedLead.value = {}
+        fetchLeads()
+    }
+}
+
+watch(assignedUser, () => {
+    errors.value.assigned_to = undefined
+})
+
+</script>
+
+<template>
+    <section>
+        <!-- 👉 Widgets -->
+        <div class="d-flex mb-6">
+            <VRow>
+                <template v-for="(data, id) in widgetData" :key="id">
+                    <VCol cols="12" md="3" sm="6">
+                        <VCard class="d-flex align-center" height="100%" :loading="isLeadsCountFetching">
+                            <VCardText>
+                                <div class="d-flex justify-space-between align-center">
+                                    <div class="d-flex flex-column gap-y-1">
+                                        <span class="text-base text-high-emphasis">{{ data.title }}</span>
+                                        <h4 class="text-h4 d-flex align-center gap-2 font-weight-bold">
+                                            {{ data.value }}
+                                        </h4>
+                                    </div>
+                                    <VAvatar :color="data.iconColor" variant="tonal" rounded size="42">
+                                        <VIcon :icon="data.icon" size="26" />
+                                    </VAvatar>
+                                </div>
+                            </VCardText>
+                        </VCard>
+                    </VCol>
+                </template>
+            </VRow>
+        </div>
+
+        <VCard title="Filters" class="mb-6">
+            <VCardText>
+                <VRow align="center">
+                    <!-- 👉 Select Customers -->
+                    <VCol>
+                        <VAutocomplete v-model="selectedCustomers" multiple label="Filter by Customers"
+                            placeholder="Filter by Customers" :items="_customers" clearable chips />
+                    </VCol>
+
+                    <!-- 👉 Select Lead Sources -->
+                    <VCol>
+                        <VAutocomplete v-model="selectedLeadSources" multiple label="Filter by Lead Sources"
+                            placeholder="Filter by Lead Sources" :items="leadSources" clearable chips />
+                    </VCol>
+
+                    <!-- 👉 Select Brands -->
+                    <VCol>
+                        <VAutocomplete v-model="selectedBrands" multiple label="Filter by Brands"
+                            placeholder="Filter by Brands" :items="_brands" clearable chips />
+                    </VCol>
+
+                    <!-- 👉 Select Services -->
+                    <VCol>
+                        <VAutocomplete v-model="selectedServices" multiple label="Filter by Services sold"
+                            placeholder="Filter by Services sold" :items="_services" clearable chips />
+                    </VCol>
+
+                    <!-- 👉 Search Remarks  -->
+                    <VCol>
+                        <VTextField v-model="searchRemarks" density="comfortable" clearable
+                            placeholder="Filter by Remarks" label="Filter by Remarks" />
+                    </VCol>
+                </VRow>
+
+                <VRow>
+                    <!-- 👉 Select Agent -->
+                    <VCol>
+                        <VAutocomplete v-model="selectedUser" multiple label="Filter by Created by"
+                            placeholder="Filter by Created by" :items="createdByUsers" clearable chips />
+                    </VCol>
+
+                    <!-- 👉 Select Statuses -->
+                    <VCol>
+                        <VSelect v-model="selectedStatuses" multiple label="Filter by Statuses"
+                            placeholder="Filter by Statuses" :items="statuses" clearable chips />
+                    </VCol>
+
+                    <!-- 👉 Select Lead closed date range -->
+                    <VCol>
+                        <AppDateTimePicker v-model="selectedClosedDateRange" label="Filter by lead closed date range"
+                            placeholder="Filter by lead closed date range" clearable
+                            :config="{ dateFormat: 'd-m-Y', mode: 'range' }" />
+                    </VCol>
+
+                    <!-- 👉 Select Lead closed amount  -->
+                    <VCol>
+                        <VTextField v-model="selectedCloseAmount" type="number"
+                            placeholder="Filter by Lead closed amount" label="Filter by Lead closed amount"
+                            density="comfortable" clearable />
+                    </VCol>
+
+                    <!-- 👉 Select Lead closed date range -->
+                    <VCol>
+                        <AppDateTimePicker v-model="selectedCreatedAtRange" label="Filter by lead created at date range"
+                            placeholder="Filter by lead created at date range" clearable
+                            :config="{ dateFormat: 'd-m-Y, G:i K', mode: 'range', enableTime: true }" />
+                    </VCol>
+                </VRow>
+            </VCardText>
+
+            <VDivider />
+
+            <VCardText class="d-flex flex-wrap gap-4">
+                <!-- 👉 Export & import buttons -->
+                <!-- <VBtn color="success" prepend-icon="ri-upload-2-line">
+                    Import
+                </VBtn>
+                <VBtn color="secondary" prepend-icon="ri-download-2-line">
+                    Export
+                </VBtn> -->
+                <VSpacer />
+                <VBtn @click="isAddNewLeadDrawerVisible = true" prepend-icon="ri-user-add-fill">
+                    Add New Lead
+                </VBtn>
+            </VCardText>
+
+            <!-- SECTION datatable -->
+            <VDataTableServer v-model:items-per-page="itemsPerPage" v-model:model-value="selectedRows" hover show-select
+                :sort-by="[{ key: sortBy, order: orderBy }]" :loading="tableLoading" loading-text="Loading Leads..."
+                :disable-sort="tableLoading" fixed-header style="max-height: 500px;" v-model:page="page" :items="leads"
+                item-value="id" :items-length="totalLeads" :headers="headers" class="text-no-wrap rounded-0"
+                @update:options="updateOptions" density="default">
+
+                <!-- Create BY -->
+                <template #item.created_by="{ item }: { item: any }">
+                    {{ item.created_by?.name }}
+                </template>
+
+                <!-- Assigned By -->
+                <template #item.assigned_by="{ item }: { item: any }">
+                    <template v-if="item.assigned_by">{{ item.assigned_by?.name }}</template>
+                    <span v-else class="text-error font-weight-bold">Not Assigned</span>
+                </template>
+
+                <!-- Assigned By -->
+                <template #item.assigned_to="{ item }: { item: any }">
+                    <template v-if="item.assigned_to">{{ item.assigned_to?.name }}</template>
+                    <span v-else class="text-error font-weight-bold">Not Assigned</span>
+                </template>
+
+                <!-- Campaign -->
+                <template #item.campaign="{ item }: { item: any }">
+                    {{ item.campaign?.name }}
+                </template>
+
+                <!-- Customer Name -->
+                <template #item.customer_id="{ item }: { item: any }">
+                    {{ item.customer.name }}
+                </template>
+
+                <!-- Lead Source -->
+                <template #item.lead_source_id="{ item }: { item: any }">
+                    {{ item.lead_source.name }}
+                </template>
+
+                <!-- Lead Source -->
+                <template #item.brand_id="{ item }: { item: any }">
+                    {{ item.brand.name }}
+                </template>
+
+                <!-- Service sold -->
+                <template #item.services="{ item }: { item: any }">
+                    {{ item.services_sold_count }}
+                </template>
+
+                <!-- Upsells-->
+                <template #item.upsells="{ item }: { item: any }">
+                    {{ item.upsells_count }}
+                </template>
+
+                <!-- Status -->
+                <template #item.status="{ item }: { item: any }">
+                    <!-- {{ item.status }} -->
+                    <VChip :color="resolveLeadStatusVariant(item.status)" size="small" class="text-uppercase"
+                        elevation="5">
+                        {{ item.status }}
+                    </VChip>
+                </template>
+
+                <!-- Remarks -->
+                <template #item.remarks="{ item }: { item: any }">
+                    <span v-if="item.remarks">
+                        {{ item.remarks }}
+                    </span>
+                    <span v-else class="text-error font-weight-bold">None</span>
+                </template>
+
+                <!-- Lead closed date -->
+                <template #item.lead_closed_date="{ item }: { item: any }">
+                    <span v-if="item.lead_closed_date">
+                        {{ item.lead_closed_date }}
+                    </span>
+                    <span v-else class="text-error font-weight-bold">
+                        Not closed
+                    </span>
+                </template>
+
+                <!-- Lead closed amount -->
+                <template #item.lead_closed_amount="{ item }: { item: any }">
+                    <span v-if="item.lead_closed_date">
+                        {{ currencyFormatter(item.lead_closed_amount) }}
+                    </span>
+                    <span v-else class="text-error font-weight-bold">
+                        Not closed
+                    </span>
+                </template>
+
+                <!-- Created at -->
+                <template #item.created_at="{ item }: { item: any }">
+                    {{ item.created_at }}
+                </template>
+
+                <!-- Actions -->
+                <template #item.actions="{ item }: { item: any }">
+                    <!-- <IconBtn size="small" :disabled="tableLoading" color="info">
+                        <VIcon icon="ri-eye-line" />
+                        <VTooltip activator="parent" location="top">
+                            View
+                        </VTooltip>
+                    </IconBtn> -->
+
+                    <template
+                        v-if="['sales', 'admin'].includes(userData.department.value) && isNullOrUndefined(item.assigned_to)">
+
+                        <IconBtn v-if="['team_lead', 'admin'].includes(userData.role.value)" size="small"
+                            @click="isLeadAssigningDialogVisible = true; selectedLead = item" color="success"
+                            :disabled="tableLoading || !canEditOrDeleteLeads(item.created_by.id)">
+                            <VIcon icon="ri-user-shared-line" />
+                            <VTooltip activator="parent" location="top">
+                                Assign lead
+                            </VTooltip>
+                        </IconBtn>
+
+                        <IconBtn size="small" @click="isLeadPickingDialogVisible = true; selectedLead = item;"
+                            v-else-if="userData.role.value === 'sales_agent' && item.lead_source.type === 'unpaid'"
+                            :disabled="tableLoading || !canEditOrDeleteLeads(item.created_by.id)" color="success">
+                            <VIcon icon="ri-user-received-line" />
+                            <VTooltip activator="parent" location="top">
+                                Pick lead
+                            </VTooltip>
+                        </IconBtn>
+
+                    </template>
+
+
+                    <IconBtn size="small" @click="openEditLeadForm(item)"
+                        :disabled="tableLoading || !canEditOrDeleteLeads(item.created_by.id)" color="primary">
+                        <VIcon icon="ri-edit-box-line" />
+                        <VTooltip activator="parent" location="top">
+                            Edit
+                        </VTooltip>
+                    </IconBtn>
+
+                    <IconBtn size="small" @click="isDeleteDialogVisible = true; leadToDelete = item.id" color="error"
+                        :disabled="tableLoading || !canEditOrDeleteLeads(item.created_by.id)">
+                        <VIcon icon="ri-delete-bin-7-line" />
+                        <VTooltip activator="parent" location="top">
+                            Delete
+                        </VTooltip>
+                    </IconBtn>
+                </template>
+
+                <!-- Pagination -->
+                <template #bottom>
+                    <VDivider />
+                    <div class="d-flex justify-end flex-wrap gap-x-6 px-2 py-1">
+                        <div class="d-flex align-center gap-x-2 text-medium-emphasis text-base">
+                            Rows Per Page:
+                            <VSelect v-model="itemsPerPage" class="per-page-select" variant="plain"
+                                :items="[10, 20, 25, 50, 100]" />
+                        </div>
+
+                        <p class="d-flex align-center text-base text-high-emphasis me-2 mb-0">
+                            {{ paginationMeta({ page, itemsPerPage }, totalLeads) }}
+                        </p>
+
+                        <div class="d-flex gap-x-2 align-center me-2">
+                            <VBtn class="flip-in-rtl" icon="ri-arrow-left-s-line" variant="text" density="comfortable"
+                                color="high-emphasis" :disabled="page <= 1" @click="page <= 1 ? page = 1 : page--" />
+
+                            <VBtn class="flip-in-rtl" icon="ri-arrow-right-s-line" density="comfortable" variant="text"
+                                color="high-emphasis" :disabled="page >= Math.ceil(totalLeads / itemsPerPage)"
+                                @click="page >= Math.ceil(totalLeads / itemsPerPage) ? page = Math.ceil(totalLeads / itemsPerPage) : page++" />
+                        </div>
+                    </div>
+                </template>
+
+            </VDataTableServer>
+            <!-- SECTION -->
+        </VCard>
+
+        <!-- 👉 Add New Lead -->
+        <AddNewLeadDrawer ref="addNewLeadDrawerRef" v-model:isDrawerOpen="isAddNewLeadDrawerVisible"
+            @lead-data="addNewLead" :statuses :brands="_brands" :customers="_customers" :lead-sources="leadSources"
+            :services="_services" :errors="errors" :userData :campaigns />
+
+        <!-- 👉 Edit Lead -->
+        <EditLeadDrawer ref="editLeadDrawerRef" v-model:isDrawerOpen="isEditLeadDrawerVisible" @lead-data="editLead"
+            :statuses :brands="_brands" :customers="_customers" :lead-sources="leadSources" :services="_services"
+            :lead="selectedLead" :errors="errors" :userData :campaigns />
+
+        <VSnackbar v-model="isSnackBarVisible">
+            {{ leadResponsemessage }}
+            <template #actions>
+                <VBtn color="error" @click="isSnackBarVisible = false">
+                    Close
+                </VBtn>
+            </template>
+        </VSnackbar>
+
+        <!-- Lead assigning dialog -->
+        <VDialog v-model="isLeadAssigningDialogVisible" width="600">
+            <VCard title="Select sales agent" class="pb-5">
+                <DialogCloseBtn variant="text" size="default"
+                    @click="isLeadAssigningDialogVisible = false; assignedUser = undefined; errors.assigned_to = undefined" />
+
+                <VCardText>
+                    <VAutocomplete v-model="assignedUser" :items="salesAgentUsers" clearable chips
+                        :error-messages="errors.assigned_to" label="Select sales agent to assign lead"
+                        placeholder="Select sales agent to assign lead" />
+                </VCardText>
+
+                <VCardText class="d-flex align-center justify-center gap-4">
+                    <VBtn variant="elevated" @click="assignLead(assignedUser)" color="success">
+                        Confirm
+                    </VBtn>
+
+                    <VBtn color="secondary" variant="outlined"
+                        @click="isLeadAssigningDialogVisible = false; assignedUser = undefined; errors.assigned_to = undefined">
+                        Cancel
+                    </VBtn>
+                </VCardText>
+            </VCard>
+        </VDialog>
+
+        <!-- Lead picking dialog -->
+        <VDialog v-model="isLeadPickingDialogVisible" width="400">
+            <VCard title="Confirmation" class="pb-5">
+                <DialogCloseBtn variant="text" size="default" @click="isLeadPickingDialogVisible = false" />
+
+                <VCardText>
+                    Are you sure you want to pick this lead?
+                </VCardText>
+
+                <VCardText class="d-flex align-center justify-center gap-4">
+                    <VBtn variant="elevated" @click="pickLead" color="success">
+                        Confirm
+                    </VBtn>
+
+                    <VBtn color="secondary" variant="outlined" @click="isLeadPickingDialogVisible = false;">
+                        Cancel
+                    </VBtn>
+                </VCardText>
+            </VCard>
+        </VDialog>
+
+        <!-- Delete Dialog -->
+        <VDialog v-model="isDeleteDialogVisible" width="400">
+            <VCard title="Confirmation" class="pb-5">
+                <DialogCloseBtn variant="text" size="default" @click="isDeleteDialogVisible = false" />
+
+                <VCardText>
+                    Are you sure you want to delete this lead?
+                </VCardText>
+
+                <VCardText class="d-flex align-center justify-center gap-4">
+                    <VBtn variant="elevated" @click="deleteLead()" color="error">
+                        Confirm
+                    </VBtn>
+
+                    <VBtn color="secondary" variant="outlined" @click="isDeleteDialogVisible = false">
+                        Cancel
+                    </VBtn>
+                </VCardText>
+            </VCard>
+        </VDialog>
+    </section>
+
+</template>
