@@ -2,67 +2,198 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
+use App\Enums\EmployeeStatusesEnum;
+use App\Http\Requests\User\Store;
+use App\Http\Requests\User\Update;
+use App\Http\Resources\Collections\UserResourceCollection;
 use App\Models\User;
-use Illuminate\Validation\Rule;
-use Spatie\Permission\Models\Role;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class UserController extends Controller
 {
-    public function __construct()
+    public function list(Request $request)
     {
-        $roles = Role::all();
-        view()->share('roles',$roles);
+        if ($request->hasAny(['q', 'itemsPerPage', 'page'])) {
+            return $this->getUserDT($request);
+        } else {
+            return $this->getUserAll($request);
+        }
     }
-    public function index()
+
+    private function getUserAll(Request $request)
     {
-        $data = User::orderBy('id','DESC')->get();
-        return view('admin.user.index', compact('data'));
-    }
-    public function create()
-    {
-        return view('admin.user.create');
-    }
-    public function store(Request $request)
-    {
-       
-        $request->validate([
-            'name' => 'required', 'string', 'max:255',
-            'email' => 'required', 'string', 'email', 'max:255', 'unique:'.User::class,
-            'password' => 'required|max:255|min:6',
-            'role' => 'required'
+        $department = $request->input('department');
+        $users = User::where([
+            ['status', EmployeeStatusesEnum::ACTIVE],
+            ['id', '!=', $request->user()->id]
+        ])->when(
+            value: $department,
+            callback: fn(Builder $userQuery, string $department) => $userQuery->where('department_id', $department)
+        )->get();
+
+        return response()->json([
+            'users' => $users,
         ]);
+    }
+
+    private function getUserDT(Request $request)
+    {
+        $page = (int) $request->input('page', 1);
+        $itemsPerPage = (int) $request->input('itemsPerPage', 10);
+        $query = $request->input('q');
+        $status = $request->input('status');
+        $role = $request->input('role');
+        $department = $request->input('department');
+        $orderByColumn = $request->input('sortBy');
+        $orderByDir = $request->input('orderBy');
+
+        $users = User::with(['roles', 'department']);
+
+        // Apply query filters
+        $users = $users->when(
+            value: $query,
+            callback: fn(Builder $userQuery, string $query) => $userQuery->where(
+                column: [
+                    ['name', 'LIKE', "%$query%", 'or'],
+                    ['email', 'LIKE', "%$query%", 'or'],
+                    ['phone', 'LIKE', "%$query%", 'or'],
+                ],
+            ),
+        )->when(        // Apply status filter
+            value: $status,
+            callback: fn(Builder $userQuery, string $status) => $userQuery->where('status', $status)
+        )->when(        // Apply role filter
+            value: $role,
+            callback: fn(Builder $userQuery, string $role) => $userQuery->whereRelation('roles', 'name', '=', $role)
+        )->when(        // Apply department filter
+            value: $department,
+            callback: fn(Builder $userQuery, string $department) => $userQuery->whereRelation('department', 'name', '=', $department)
+        )->when(        // Apply ordering
+            value: fn() => (!is_null($orderByColumn) && !is_null($orderByDir)) ? ['column' => $orderByColumn, 'dir' => $orderByDir] : null,
+            callback: fn(Builder $userQuery, array $orderBy) => $userQuery->orderBy($orderBy['column'], $orderBy['dir'])
+        );
+
+        // Apply pagination
+        $paginatedUsers = $users->paginate($itemsPerPage, page: $page);
+        $currentPage = $paginatedUsers->currentPage();
+        $lastPage = $paginatedUsers->lastPage();
+        $total = $paginatedUsers->total();
+
+        $users = new UserResourceCollection($paginatedUsers);
+
+        return response()->json([
+            'users' => $users,
+            'totalUsers' => $total,
+            'page' => ($currentPage <= $lastPage) ? $currentPage : $lastPage,
+            'totalPages' => $lastPage,
+        ]);
+    }
+
+    public function getStatuses()
+    {
+        return response()->json([
+            'status' => collect(EmployeeStatusesEnum::cases())->map(function ($statusEnum) {
+                return [
+                    'title' => $statusEnum->label(),
+                    'value' => $statusEnum->value,
+                ];
+            })
+        ]);
+    }
+
+    public function store(Store $request)
+    {
+        $data = $request->validated();
 
         $user = User::create([
-            'name' => $request->name,
-            'email' => $request->email,
-            'password' => bcrypt($request->password),
+            'name' => $data['name'],
+            'email' => $data['email'],
+            'password' => bcrypt('crm123'),
+            'phone' => $data['phone'],
+            'status' => $data['status'],
+            'department_id' => $data['department']
         ]);
-        $user->assignRole($request->role);
-        return redirect()->route('admin.user.index')->with('success','User created successfully.');
+
+
+        $user->assignRole($data['role']);
+
+        $this->addEmployeeDetails($user, $data['details']);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Employee created successfully!'
+        ]);
     }
-    public function edit($id)
+
+    public function update(Update $request, User $user)
     {
-        $user = User::where('id',decrypt($id))->first();
-        return view('admin.user.edit',compact('user'));
+        $data = $request->validated();
+
+        $user->update([
+            'name' => $data['name'],
+            'email' => $data['email'],
+            'phone' => $data['phone'],
+            'status' => $data['status'],
+            'department_id' => $data['department']
+        ]);
+
+        $user->syncRoles($data['role']);
+        $this->addEmployeeDetails($user, $data['details']);
+        return response()->json([
+            'success' => true,
+            'message' => 'Employee updated successfully!'
+        ]);
     }
-    public function update(Request $request, User $user)
+
+    public function employeeCount()
     {
-        $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'email' => ['required', 'string', 'email', 'max:255', Rule::unique('users')->ignore($user->id)],
-            'role' => ['required', 'string']
-        ]); 
-        $user = User::find($request->id);
-        $user->name = $request->name;
-        $user->email = $request->email;
-        $user->save();
-        $user->assignRole($request->role);
-        return redirect()->route('admin.user.index')->with('success','User updated successfully.');
+        $totalUsers = User::count();
+        $activeUsers = User::where('status', EmployeeStatusesEnum::ACTIVE)->count();
+        $inactiveUsers = User::where('status', EmployeeStatusesEnum::INACTIVE)->count();
+
+        $lastMonth = now()->subMonth();
+        $startlastMonth = $lastMonth->startOfMonth()->format('Y-m-d H:i:s');
+        $endlastMonth = $lastMonth->endOfMonth()->format('Y-m-d H:i:s');
+
+        $newUsers = User::whereBetween('created_at', [$startlastMonth, $endlastMonth])->count();
+
+        return response()->json([
+            'total' => $totalUsers,
+            'active' => $activeUsers,
+            'inactive' => $inactiveUsers,
+            'new' => $newUsers,
+        ]);
     }
-    public function destroy($id)
+
+    public function delete(User $user)
     {
-        User::where('id',decrypt($id))->delete();
-        return redirect()->back()->with('success','User deleted successfully.');
+        $user->delete();
+        return response()->json([
+            'success' => true,
+            'message' => 'Employee deleted successfully!'
+        ]);
+    }
+
+    protected function addEmployeeDetails(User $employee, array $data): void
+    {
+        DB::beginTransaction();
+        try {
+            foreach ($data as $key => $value) {
+                $employee->details()->updateOrCreate([
+                    'key' => $key
+                ], [
+                    'value' => $value
+                ]);
+            }
+        } catch (\Throwable $th) {
+            DB::rollBack();
+            Log::error($th->getMessage());
+            Log::error($th->getTraceAsString());
+            throw $th;
+        }
+        DB::commit();
     }
 }
