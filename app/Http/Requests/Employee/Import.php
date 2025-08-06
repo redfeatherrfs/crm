@@ -1,17 +1,17 @@
 <?php
 
-namespace App\Http\Requests;
+namespace App\Http\Requests\Employee;
 
 use Illuminate\Foundation\Http\FormRequest;
 
-class Employee.Store extends FormRequest
+class Import extends FormRequest
 {
     /**
      * Determine if the user is authorized to make this request.
      */
     public function authorize(): bool
     {
-        return false;
+        return request()->user()->hasRole('admin|hr');
     }
 
     /**
@@ -22,7 +22,7 @@ class Employee.Store extends FormRequest
     public function rules(): array
     {
         return [
-            //
+            'file' => ['required', 'file', 'mimes:xlsx,xls'],
         ];
     }
 }
